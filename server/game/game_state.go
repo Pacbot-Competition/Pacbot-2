@@ -532,7 +532,7 @@ func (gs *gameState) handleStepEvents() {
 	}
 
 	// Decrement the mode steps
-	if gs.getNumPellets() >= angerThreshold1 {
+	if gs.getNumPellets() > angerThreshold1 {
 		gs.decrementModeSteps()
 	}
 
