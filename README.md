@@ -1,4 +1,6 @@
-This repository contains code for an updated version of the Pacbot competition. Contributions are welcome (in the form of pull requests or issues), and please feel free to reach out to ih2422@princeton.edu if you have any questions regarding the game or client implementations.
+This repository contains code for the Pacbot Robotics competition.
+
+Contributions are welcome! Please open an issue for questions or bug reports, or submit a pull request for proposed changes.
 
 There are four sub-folders, one for each part of the competition's infrastructure:
 * `bot_client`: sample Python code for creating a Pacbot high-level client and algorithm
