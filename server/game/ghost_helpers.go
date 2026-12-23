@@ -2,16 +2,13 @@ package game
 
 import (
 	"log"
+	"math/rand"
 )
 
 /******************************** Ghost Resets ********************************/
 
 // Respawn the ghost
 func (g *ghostState) reset() {
-
-	// Mark this operation as done once we return
-	defer g.game.wgGhosts.Done()
-
 	// If the ghost is inactive (in a game with fewer ghosts), skip
 	if g.color >= numActiveGhosts {
 		return
@@ -36,10 +33,6 @@ func (g *ghostState) reset() {
 
 // Respawn the ghost
 func (g *ghostState) respawn() {
-
-	// Mark this operation as done once we return
-	defer g.game.wgGhosts.Done()
-
 	// If the ghost is inactive (in a game with fewer ghosts), skip
 	if g.color >= numActiveGhosts {
 		return
@@ -68,10 +61,6 @@ func (g *ghostState) respawn() {
 
 // Update the ghost's position
 func (g *ghostState) update() {
-
-	// Mark the plan as done once we return
-	defer g.game.wgGhosts.Done()
-
 	/*
 		If the ghost is at the red spawn point and not moving downwards,
 		we can mark it as done spawning
@@ -92,24 +81,20 @@ func (g *ghostState) update() {
 	}
 
 	// Copy the next location into the current location
-	g.loc.copyFrom(g.nextLoc)
+	g.loc = g.nextLoc
 }
 
 /******************** Ghost Planning (after serialization) ********************/
 
 // Plan the ghost's next move
-func (g *ghostState) plan() {
-
-	// Mark the plan as done once we return
-	defer g.game.wgGhosts.Done()
-
+func (g *ghostState) plan(gs *gameState) {
 	// If the location is empty (i.e. after a reset/respawn), don't plan
 	if g.loc.isEmpty() {
 		return
 	}
 
 	// Determine the next position based on the current direction
-	g.nextLoc.advanceFrom(g.loc)
+	g.nextLoc.advanceFrom(&g.loc)
 
 	// If the ghost is trapped, reverse the current direction and return
 	if g.isTrapped() {
@@ -126,7 +111,7 @@ func (g *ghostState) plan() {
 	var targetRow, targetCol int8
 
 	// Capture the last unpaused current game mode (could be the current mode)
-	mode := g.game.getLastUnpausedMode()
+	mode := gs.getLastUnpausedMode()
 
 	/*
 		If the ghost is spawning in the ghost house, choose red's spawn
@@ -138,55 +123,33 @@ func (g *ghostState) plan() {
 		!g.nextLoc.collidesWith(ghostSpawnLocs[red]) {
 		targetRow, targetCol = ghostSpawnLocs[red].getCoords()
 	} else if mode == chase { // Chase mode targets
-		targetRow, targetCol = g.game.getChaseTarget(g.color)
+		targetRow, targetCol = gs.getChaseTarget(g.color)
 	} else if mode == scatter { // Scatter mode targets
-		targetRow, targetCol = g.scatterTarget.getCoords()
+		targetRow, targetCol = ghostScatterTargets[g.color].getCoords()
 	}
 
-	/*
-		Determine whether each of the four neighboring moves to the next
-		location is valid, and count how many are good
-	*/
+	// Preserve direction order to break ties. Only frightened ghosts
+	// need the list of valid moves for random selection.
+	reverse := g.nextLoc.getReversedDir()
+	var choices [numDirs]uint8
 	numValidMoves := 0
-	var moveValid [numDirs]bool
-	var moveDistSq [numDirs]int
+	bestDir := none
+	bestDist := 0
 	for dir := uint8(0); dir < numDirs; dir++ {
-
-		// Get the neighboring cell in that location
+		if dir == reverse {
+			continue
+		}
 		row, col := g.nextLoc.getNeighborCoords(dir)
-
-		// Calculate the distance from the target to the move location
-		moveDistSq[dir] = g.game.distSq(row, col, targetRow, targetCol)
-
-		// Determine if that move is valid
-		moveValid[dir] = !g.game.wallAt(row, col)
-
-		// Considerations when the ghost is spawning
-		if spawning {
-
-			// Determine if the move would be within the ghost house
-			if g.game.ghostSpawnAt(row, col) {
-				moveValid[dir] = true
-			}
-
-			/*
-				Determine if the move would help the ghost escape the ghost house,
-				and make it a valid one if so
-			*/
-			if row == ghostHouseExitRow && col == ghostHouseExitCol {
-				moveValid[dir] = true
-			}
+		if gs.wallAt(row, col) && !(spawning && (gs.ghostSpawnAt(row, col) ||
+			(row == ghostHouseExitRow && col == ghostHouseExitCol))) {
+			continue
 		}
-
-		// If this move would make the ghost reverse, skip it
-		if dir == g.nextLoc.getReversedDir() {
-			moveValid[dir] = false
+		if frightSteps > 1 {
+			choices[numValidMoves] = dir
+		} else if dist := gs.distSq(row, col, targetRow, targetCol); bestDir == none || dist < bestDist {
+			bestDir, bestDist = dir, dist
 		}
-
-		// Increment the valid moves counter if necessary
-		if moveValid[dir] {
-			numValidMoves++
-		}
+		numValidMoves++
 	}
 
 	// Debug statement, in case a ghost somehow is surrounded by all walls
@@ -199,54 +162,8 @@ func (g *ghostState) plan() {
 		return
 	}
 
-	/*
-		 	If the ghost will still frightened one tick later, immediately choose
-			a random valid direction and return
-	*/
 	if frightSteps > 1 {
-
-		// Generate a random index out of the valid moves (rng is shared across
-		// concurrent ghost planning goroutines, so guard it with a mutex)
-		g.game.muRng.Lock()
-		randomNum := g.game.rng.Intn(numValidMoves)
-		g.game.muRng.Unlock()
-
-		// Loop over all directions
-		for dir, count := uint8(0), 0; dir < numDirs; dir++ {
-
-			// Skip any invalid moves
-			if !moveValid[dir] {
-				continue
-			}
-
-			// If we have reached the correct move, update the direction and return
-			if count == randomNum {
-				g.nextLoc.updateDir(dir)
-				return
-			}
-
-			// Update the count of valid moves so far
-			count++
-		}
+		bestDir = choices[rand.Intn(numValidMoves)]
 	}
-
-	// Otherwise, choose the best direction to reach the target
-	bestDir := up
-	bestDist := 0xffffffff // Some arbitrarily high number
-	for dir := uint8(0); dir < 4; dir++ {
-
-		// Skip any invalid moves
-		if !moveValid[dir] {
-			continue
-		}
-
-		// Compare this direction to the best so far
-		if moveDistSq[dir] < bestDist {
-			bestDir = dir
-			bestDist = moveDistSq[dir]
-		}
-	}
-
-	// Once we have picked the best direction, update it
 	g.nextLoc.updateDir(bestDir)
 }

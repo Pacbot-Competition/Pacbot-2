@@ -13,7 +13,6 @@ in pellets and walls as bit arrays)
 */
 func getBit[N uint8 | uint16 | uint32, I int8 | uint8](
 	num N, bitIdx I) bool {
-
 	/*
 		Uses bitwise operation magic (not really, look up how the >> and &
 		operators work if you're interested)
@@ -27,7 +26,6 @@ and walls as bit arrays)
 */
 func modifyBit[N uint8 | uint16 | uint32, I int8 | uint8](
 	num *N, bitIdx I, bitVal bool) {
-
 	// If the bit is true, we should set the bit, otherwise we clear it
 	if bitVal {
 		*num |= (1 << bitIdx)
@@ -40,7 +38,6 @@ func modifyBit[N uint8 | uint16 | uint32, I int8 | uint8](
 
 // Determines if the game state is ready to update
 func (gs *gameState) updateReady() bool {
-
 	// Get the current ticks value
 	currTicks := gs.getCurrTicks()
 
@@ -64,10 +61,6 @@ func (gs *gameState) pelletAt(row int8, col int8) bool {
 		return false
 	}
 
-	// (Read) lock the pellets array
-	gs.muPellets.RLock()
-	defer gs.muPellets.RUnlock()
-
 	// Returns the bit of the pellet row corresponding to the column
 	return getBit(gs.pellets[row], col)
 }
@@ -77,9 +70,8 @@ Collects a pellet if it is at a given location
 Returns the number of pellets that are left
 */
 func (gs *gameState) collectPellet(row int8, col int8) {
-
 	// Collect fruit, if applicable
-	if gs.fruitExists() && gs.pacmanLoc.collidesWith(gs.fruitLoc) {
+	if gs.fruitExists() && gs.pacmanLoc.collidesWith(&gs.fruitLoc) {
 		gs.setFruitSteps(0)
 		gs.incrementScore(fruitPoints)
 	}
@@ -140,7 +132,7 @@ func (gs *gameState) wallAt(row int8, col int8) bool {
 	}
 
 	// Returns the bit of the wall row corresponding to the column
-	return getBit(gs.walls[row], col)
+	return getBit(initWalls[row], col)
 }
 
 // Determines if the ghost house is at a given location
@@ -164,19 +156,14 @@ func (gs *gameState) distSq(row1, col1, row2, col2 int8) int {
 
 // Check collisions between Pacman and all the ghosts
 func (gs *gameState) checkCollisions() {
-
 	// Flag to decide which ghosts should respawn
 	var ghostRespawnFlag uint8 = 0
 
-	// Keep track of how many ghosts need to respawn
-	numGhostRespawns := 0
-
 	// Loop over all the ghosts
-	for _, ghost := range gs.ghosts {
-
+	for i := range gs.ghosts {
+		ghost := &gs.ghosts[i]
 		// Check each collision individually
-		if gs.pacmanLoc.collidesWith(ghost.loc) {
-
+		if gs.pacmanLoc.collidesWith(&ghost.loc) {
 			// If the ghost was already eaten, skip it
 			if ghost.isEaten() {
 				continue
@@ -185,7 +172,6 @@ func (gs *gameState) checkCollisions() {
 			// If the ghost is frightened, Pacman eats it, otherwise Pacman dies
 			if ghost.isFrightened() {
 				modifyBit(&ghostRespawnFlag, ghost.color, true)
-				numGhostRespawns++
 			} else {
 				gs.deathReset()
 				return
@@ -194,23 +180,17 @@ func (gs *gameState) checkCollisions() {
 	}
 
 	// If no ghosts need to respawn, there's no more work to do
-	if numGhostRespawns == 0 {
+	if ghostRespawnFlag == 0 {
 		return
 	}
 
-	// Lock the motion mutex to synchronize with other ghost update routines
-	gs.respawnGhosts(numGhostRespawns, ghostRespawnFlag)
+	gs.respawnGhosts(ghostRespawnFlag)
 }
 
 /***************************** Event-Based Resets *****************************/
 
 // Reset the board (while leaving pellets alone) after Pacman dies
 func (gs *gameState) deathReset() {
-
-	// Acquire the Pacman control lock, to prevent other Pacman movement
-	gs.muPacman.Lock()
-	defer gs.muPacman.Unlock()
-
 	// Set the game to be paused at the next update
 	gs.setPauseOnUpdate(true)
 
@@ -238,7 +218,6 @@ func (gs *gameState) deathReset() {
 
 // Reset the board (including pellets) after Pacman clears a level
 func (gs *gameState) levelReset() {
-
 	// Set the game to be paused at the next update
 	gs.setPauseOnUpdate(true)
 
@@ -266,17 +245,7 @@ func (gs *gameState) levelReset() {
 
 // Move Pacman one space in a given direction
 func (gs *gameState) movePacmanDir(dir uint8) {
-
-	// Acquire the Pacman control lock, to prevent other Pacman movement
-	gs.muPacman.Lock()
-	defer func() {
-
-		// Unlock when we return
-		gs.muPacman.Unlock()
-
-		// Check collisions with all the ghosts
-		gs.checkCollisions()
-	}()
+	defer gs.checkCollisions()
 
 	// Ignore the command if the game is paused
 	if gs.isPaused() || gs.getPauseOnUpdate() {
@@ -284,7 +253,7 @@ func (gs *gameState) movePacmanDir(dir uint8) {
 	}
 
 	// Shorthand to make computation simpler
-	pLoc := gs.pacmanLoc
+	pLoc := &gs.pacmanLoc
 
 	// Calculate the next row and column
 	nextRow, nextCol := pLoc.getNeighborCoords(dir)
@@ -314,7 +283,7 @@ func (gs *gameState) movePacmanAbsolute(newRow, newCol int8) {
 		return
 	}
 
-	pLoc := gs.pacmanLoc
+	pLoc := &gs.pacmanLoc
 
 	// Reject same coords
 	if pLoc.row == newRow && pLoc.col == newCol {
@@ -322,7 +291,8 @@ func (gs *gameState) movePacmanAbsolute(newRow, newCol int8) {
 	}
 
 	// Find likely path
-	path := gs.findLikelyPath(newRow, newCol)
+	var scratch pathBuffer
+	path := gs.findLikelyPath(newRow, newCol, &scratch)
 
 	// This really shouldn't happen but somehow the pathfinding has failed
 	if path == nil {
@@ -335,15 +305,7 @@ func (gs *gameState) movePacmanAbsolute(newRow, newCol int8) {
 		log.Println("\033[35mWARN: Interpolated path too long! " +
 			"Tracking performance is likely degraded\033[0m")
 
-		// Acquire the Pacman control lock, to prevent other Pacman movement
-		gs.muPacman.Lock()
-		defer func() {
-			// Unlock when we return
-			gs.muPacman.Unlock()
-
-			// Check collisions with all the ghosts
-			gs.checkCollisions()
-		}()
+		defer gs.checkCollisions()
 
 		// Move Pacman directly to the given position
 		pLoc.updateCoords(newRow, newCol)
@@ -388,77 +350,50 @@ func (p pos) getAdjacent() [4]pos {
 	}
 }
 
-// Find likely/shortest path to new coords
-// precondition: lock pacman pos
-func (gs *gameState) findLikelyPath(newRow, newCol int8) []pos {
-	// Begin breadth-first search
+// Each cell enters the queue at most once. Once the target is found,
+// reuse the queue storage for the path so no slice escapes to the heap.
+type pathBuffer [int(mazeRows) * int(mazeCols)]pos
+
+func (gs *gameState) findLikelyPath(newRow, newCol int8, queue *pathBuffer) []pos {
 	start := pos{gs.pacmanLoc.row, gs.pacmanLoc.col}
-	queue := []pos{start}
-	parent := make(map[pos]pos)
-	parent[start] = pos{-1, -1}
-
-	// Define target position
 	target := pos{newRow, newCol}
-
-	// Keep searching until we have exhausted all options or found it
-search_loop:
-	for len(queue) != 0 {
-		// Peek top, and remove
-		curr := queue[0]
-		queue = queue[1:]
-
-		// Find adjacencies/neighbors of current cell
-		neighbors := curr.getAdjacent()
-		for i := range neighbors {
-			adj := neighbors[i]
-
-			// Already searched this one, continue
-			if _, ok := parent[adj]; ok {
-				continue
-			}
-
-			// Skip walls
-			if gs.wallAt(adj.r, adj.c) {
-				continue
-			}
-
-			// We can validly travel to the destination cell from curr
-			parent[adj] = curr
-
-			// We found the correct node
-			if adj == target {
-				break search_loop
-			}
-
-			// Search this later
-			queue = append(queue, adj)
-		}
-	}
-
-	// If the target was never reached, there is no valid path. This guards
-	// against both an unreachable target (which would otherwise loop forever
-	// backtracking through the zero-value pos) and target == start (which would
-	// otherwise index into an empty path).
-	if _, ok := parent[target]; !ok {
+	if !gs.inBounds(start.r, start.c) || gs.wallAt(newRow, newCol) {
 		return nil
 	}
-
-	// Backtrack the path; every node in `parent` chains back to start, so this
-	// terminates once `last` reaches start.
-	path := []pos{}
-	for last := target; last != start; last = parent[last] {
-		path = append(path, last)
+	if start == target {
+		return queue[:0]
 	}
-	slices.Reverse(path)
-	return path
+
+	// The wall bitmap doubles as the visited set for this search.
+	visited := initWalls
+	modifyBit(&visited[start.r], start.c, true)
+	var parent [mazeRows][mazeCols]pos
+	queue[0] = start
+	for head, tail := 0, 1; head < tail; head++ {
+		curr := queue[head]
+		for _, adj := range curr.getAdjacent() {
+			if !gs.inBounds(adj.r, adj.c) || getBit(visited[adj.r], adj.c) {
+				continue
+			}
+			parent[adj.r][adj.c] = curr
+			if adj == target {
+				path := queue[:0]
+				for last := target; last != start; last = parent[last.r][last.c] {
+					path = append(path, last)
+				}
+				slices.Reverse(path)
+				return path
+			}
+			modifyBit(&visited[adj.r], adj.c, true)
+			queue[tail] = adj
+			tail++
+		}
+	}
+	return nil
 }
 
 // Move Pacman back to its spawn point, if necessary
 func (gs *gameState) tryRespawnPacman() {
-	// Acquire the Pacman control lock, to prevent other Pacman movement
-	gs.muPacman.Lock()
-	defer gs.muPacman.Unlock()
-
 	// Set Pacman to be in its original state
 	if gs.pacmanLoc.isEmpty() && gs.getLives() > 0 {
 		gs.pacmanLoc.copyFrom(pacmanSpawnLoc)
@@ -469,17 +404,12 @@ func (gs *gameState) tryRespawnPacman() {
 
 // Frighten all ghosts at once
 func (gs *gameState) frightenAllGhosts() {
-
-	// Acquire the ghost control lock, to prevent other ghost movement decisions
-	gs.muGhosts.Lock()
-	defer gs.muGhosts.Unlock()
-
 	// Reset the ghost respawn combo back to 0
 	gs.ghostCombo = 0
 
 	// Loop over all the ghosts
-	for _, ghost := range gs.ghosts {
-
+	for i := range gs.ghosts {
+		ghost := &gs.ghosts[i]
 		/*
 			To frighten a ghost, set its fright steps to a specified value
 			and trap it for one step (to force the direction to reverse)
@@ -493,10 +423,9 @@ func (gs *gameState) frightenAllGhosts() {
 
 // Reverse all ghosts at once (similar to frightenAllGhosts)
 func (gs *gameState) reverseAllGhosts() {
-
 	// Loop over all the ghosts
-	for _, ghost := range gs.ghosts {
-
+	for i := range gs.ghosts {
+		ghost := &gs.ghosts[i]
 		/*
 			To change the direction a ghost, trap it for one step
 			(to force the direction to reverse)
@@ -509,28 +438,18 @@ func (gs *gameState) reverseAllGhosts() {
 
 // Reset all ghosts at once
 func (gs *gameState) resetAllGhosts() {
-
-	// Acquire the ghost control lock, to prevent other ghost movement
-	gs.muGhosts.Lock()
-	defer gs.muGhosts.Unlock()
-
 	// Reset the ghost respawn combo back to 0
 	gs.ghostCombo = 0
 
-	// Add relevant ghosts to a wait group
-	gs.wgGhosts.Add(int(numColors))
-
 	// Reset each of the ghosts
-	for _, ghost := range gs.ghosts {
-		go ghost.reset()
+	for i := range gs.ghosts {
+		gs.ghosts[i].reset()
 	}
-
-	// Wait for the resets to finish
-	gs.wgGhosts.Wait()
 
 	// If no lives are left, set all ghosts to stare at the player, menacingly
 	if gs.getLives() == 0 {
-		for _, ghost := range gs.ghosts {
+		for i := range gs.ghosts {
+			ghost := &gs.ghosts[i]
 			if ghost.color != orange {
 				ghost.nextLoc.updateDir(none)
 			} else { // Orange does like making eye contact, unfortunately
@@ -541,22 +460,12 @@ func (gs *gameState) resetAllGhosts() {
 }
 
 // Respawn some ghosts, according to a flag
-func (gs *gameState) respawnGhosts(
-	numGhostRespawns int, ghostRespawnFlag uint8) {
-
-	// Acquire the ghost control lock, to prevent other ghost movement
-	gs.muGhosts.Lock()
-	defer gs.muGhosts.Unlock()
-
-	// Add relevant ghosts to a wait group
-	gs.wgGhosts.Add(numGhostRespawns)
-
+func (gs *gameState) respawnGhosts(ghostRespawnFlag uint8) {
 	// Loop over the ghost colors again, to decide which should respawn
-	for _, ghost := range gs.ghosts {
-
+	for i := range gs.ghosts {
+		ghost := &gs.ghosts[i]
 		// If the ghost should respawn, do so and increase the score and combo
 		if getBit(ghostRespawnFlag, ghost.color) {
-
 			// Respawn the ghost
 			ghost.respawn()
 
@@ -567,47 +476,22 @@ func (gs *gameState) respawnGhosts(
 			gs.ghostCombo++
 		}
 	}
-
-	// Wait for the respawns to finish
-	gs.wgGhosts.Wait()
 }
 
 // Update all ghosts at once
 func (gs *gameState) updateAllGhosts() {
-
-	// Acquire the ghost control lock, to prevent other ghost movement
-	gs.muGhosts.Lock()
-	defer gs.muGhosts.Unlock()
-
-	// Add relevant ghosts to a wait group
-	gs.wgGhosts.Add(int(numColors))
-
 	// Loop over the individual ghosts
-	for _, ghost := range gs.ghosts {
-		go ghost.update()
+	for i := range gs.ghosts {
+		gs.ghosts[i].update()
 	}
-
-	// Wait for the respawns to finish
-	gs.wgGhosts.Wait()
 }
 
 // A game state function to plan all ghosts at once
 func (gs *gameState) planAllGhosts() {
-
-	// Acquire the ghost control lock, to prevent other ghost movement
-	gs.muGhosts.Lock()
-	defer gs.muGhosts.Unlock()
-
-	// Add pending ghost plans
-	gs.wgGhosts.Add(int(numColors))
-
-	// Plan each ghost's next move concurrently
-	for _, ghost := range gs.ghosts {
-		go ghost.plan()
+	// Plan each ghost's next move
+	for i := range gs.ghosts {
+		gs.ghosts[i].plan(gs)
 	}
-
-	// Wait until all pending ghost plans are complete
-	gs.wgGhosts.Wait()
 }
 
 /************************ Ghost Targeting (Chase Mode) ************************/
@@ -617,7 +501,6 @@ Returns the chase location of the red ghost
 (i.e. Pacman's exact location)
 */
 func (gs *gameState) getChaseTargetRed() (int8, int8) {
-
 	// Return Pacman's current location
 	return gs.pacmanLoc.getCoords()
 }
@@ -627,7 +510,6 @@ Returns the chase location of the pink ghost
 (i.e. 4 spaces ahead of Pacman's location)
 */
 func (gs *gameState) getChaseTargetPink() (int8, int8) {
-
 	// Return the red pink's target (4 spaces ahead of Pacman)
 	return gs.pacmanLoc.getAheadCoords(4)
 }
@@ -637,7 +519,6 @@ Returns the chase location of the cyan ghost
 (i.e. The red ghost's location, reflected about 2 spaces ahead of Pacman)
 */
 func (gs *gameState) getChaseTargetCyan() (int8, int8) {
-
 	// Get the 'pivot' square, 2 steps ahead of Pacman
 	pivotRow, pivotCol := gs.pacmanLoc.getAheadCoords(2)
 
@@ -655,7 +536,6 @@ Returns the chase location of the orange ghost
 Though, if close enough to Pacman, it should choose its scatter target
 */
 func (gs *gameState) getChaseTargetOrange() (int8, int8) {
-
 	// Get Pacman's current location
 	pacmanRow, pacmanCol := gs.pacmanLoc.getCoords()
 
@@ -669,7 +549,7 @@ func (gs *gameState) getChaseTargetOrange() (int8, int8) {
 	}
 
 	// Otherwise, return the scatter location of orange
-	return gs.ghosts[orange].scatterTarget.getCoords()
+	return ghostScatterTargets[orange].getCoords()
 }
 
 // Returns the chase location of an arbitrary ghost color

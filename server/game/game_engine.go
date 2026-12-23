@@ -104,35 +104,7 @@ func (ge *GameEngine) RunLoop() {
 			If the game did not just tick, we know it was paused, so we can skip
 			these steps as they were already done during the first paused tick
 		*/
-		if justTicked && ge.state.updateReady() {
-			/* STEP 1: Update the ghost positions if necessary */
-
-			// Update all ghosts at once
-			ge.state.updateAllGhosts()
-
-			// Try to respawn Pacman (if it is at an empty location)
-			ge.state.tryRespawnPacman()
-
-			// If we should pause upon updating, do so
-			if ge.state.getPauseOnUpdate() {
-				ge.state.pause()
-				ge.state.setPauseOnUpdate(false)
-			}
-
-			// Check for collisions
-			ge.state.checkCollisions()
-
-			/*
-				Decrement all step counters, and decide if the mode, penalty,
-				or fruit states should change
-			*/
-			ge.state.handleStepEvents()
-
-			/* STEP 2: Start planning the next ghost moves if an update happened */
-
-			// Plan the next ghost moves
-			ge.state.planAllGhosts()
-		}
+		ge.state.advanceFrame(justTicked)
 
 		/* STEP 3: Serialize the current game state to the output buffer */
 
@@ -141,16 +113,16 @@ func (ge *GameEngine) RunLoop() {
 
 		/* STEP 4: Write the serialized game state to the output channel */
 
-		// Check if a write will be blocked, and try to write the serialized state
-		b := len(ge.webOutputCh) == cap(ge.webOutputCh)
-		start := time.Now()
-		ge.webOutputCh <- outputBuf[:serLen]
-
-		/*
-			If the write was blocked for too long (> 1ms), send a warning
-			to the terminal
-		*/
-		if b {
+		// Only read the clock when the broker cannot accept a frame immediately.
+		select {
+		case ge.webOutputCh <- outputBuf[:serLen]:
+		default:
+			start := time.Now()
+			select {
+			case ge.webOutputCh <- outputBuf[:serLen]:
+			case <-ge.quitCh:
+				return
+			}
 			wait := time.Since(start)
 			if wait > time.Millisecond {
 				log.Printf("\033[35mWARN: The game engine output channel was "+
@@ -187,12 +159,44 @@ func (ge *GameEngine) RunLoop() {
 			justTicked = false
 		}
 
-		/* STEP 5: Wait for the ticker to complete the current frame */
+		/* STEP 7: Wait for the ticker to complete the current frame */
 		select {
 		case <-ge.ticker.C:
 		// If we get a quit signal, quit this broker
 		case <-ge.quitCh:
 			return
 		}
+	}
+}
+
+func (gs *gameState) advanceFrame(justTicked bool) {
+	if justTicked && gs.updateReady() {
+		/* STEP 1: Update the ghost positions if necessary */
+
+		// Update all ghosts at once
+		gs.updateAllGhosts()
+
+		// Try to respawn Pacman (if it is at an empty location)
+		gs.tryRespawnPacman()
+
+		// If we should pause upon updating, do so
+		if gs.getPauseOnUpdate() {
+			gs.pause()
+			gs.setPauseOnUpdate(false)
+		}
+
+		// Check for collisions
+		gs.checkCollisions()
+
+		/*
+			Decrement all step counters, and decide if the mode, penalty,
+			or fruit states should change
+		*/
+		gs.handleStepEvents()
+
+		/* STEP 2: Start planning the next ghost moves if an update happened */
+
+		// Plan the next ghost moves
+		gs.planAllGhosts()
 	}
 }
